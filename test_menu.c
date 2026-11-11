@@ -433,8 +433,247 @@ static void test_steam_note_shows(void) {
     CHECK(has_text(&s, "NO STEAM_API.DLL"), "the reason Steam is off isn't shown");
 }
 
+static const OverlayText *text_at(const OverlayScene *s, int y) {
+    for (int i = 0; i < s->text_count; i++)
+        if (s->texts[i].y == y) return &s->texts[i];
+    return NULL;
+}
+
+/* A lobby id is 18 digits, so it goes by clipboard: PASTE or Ctrl+V fills the box and Enter joins. */
+static void test_paste_and_enter(void) {
+    Menu m;
+    Lobby l;
+    MenuAction act;
+    OverlayScene s;
+    lobby_clear(&l);
+    menu_init(&m, "Zed");
+    menu_click(&m, &l, 500, 650, &act);
+    memset(&s, 0, sizeof s);
+    menu_draw(&m, &l, 0, &s);
+    CHECK(shows(&s, "PASTE") && shows(&s, "JOIN"), "no paste button beside the address box");
+    CHECK(s.text_count < OVERLAY_MAX_TEXTS && s.rect_count < OVERLAY_MAX_RECTS, "draw overflow %d %d", s.text_count, s.rect_count);
+
+    menu_click(&m, &l, 400, 560, &act);
+    type(&m, "1.2.3.4");
+    menu_click(&m, &l, 588, 568, &act);
+    CHECK(act == ACTION_PASTE && m.focus == FOCUS_ADDRESS, "paste button gave %d, focus %d", act, m.focus);
+    CHECK(strcmp(m.address, "1.2.3.4") == 0, "the box was emptied before anything was pasted: '%s'", m.address);
+    menu_paste(&m, " 1097752\b41234567890\r\n"); /* a pasted backspace must not act as the key */
+    CHECK(strcmp(m.address, "109775241234567890") == 0, "pasted '%s'", m.address);
+    menu_char(&m, 13, &act);
+    CHECK(act == ACTION_JOIN_ADDRESS && m.focus == FOCUS_NONE, "enter in the address box gave %d", act);
+
+    menu_click(&m, &l, 400, 560, &act);
+    for (int i = 0; i < 30; i++) menu_char(&m, 8, &act);
+    menu_char(&m, 13, &act);
+    CHECK(act == ACTION_NONE && m.focus == FOCUS_NONE, "enter joined an empty address: %d", act);
+
+    menu_click(&m, &l, 400, 560, &act);
+    menu_char(&m, 22, &act);
+    CHECK(act == ACTION_PASTE && m.focus == FOCUS_ADDRESS, "ctrl+v in the address box gave %d", act);
+    menu_paste(&m, "10.0.0.7 and far too much text after it to fit the address box at all, really");
+    CHECK(strlen(m.address) == LOBBY_ADDRESS_LEN - 1 && !strchr(m.address, ' '), "a long paste gave '%s'", m.address);
+
+    /* The button with an empty clipboard pastes nothing, and a Ctrl+V after it still adds. */
+    for (int i = 0; i < LOBBY_ADDRESS_LEN; i++) menu_char(&m, 8, &act);
+    type(&m, "10.0.");
+    menu_click(&m, &l, 588, 568, &act);
+    menu_char(&m, 22, &act);
+    menu_paste(&m, "0.7");
+    CHECK(strcmp(m.address, "10.0.0.7") == 0, "ctrl+v after an empty paste replaced the box: '%s'", m.address);
+
+    menu_click(&m, &l, 500, 195, &act);
+    for (int i = 0; i < 5; i++) menu_char(&m, 8, &act);
+    menu_char(&m, 22, &act);
+    CHECK(act == ACTION_PASTE && m.focus == FOCUS_NAME, "ctrl+v in the name box gave %d", act);
+    menu_paste(&m, "Bob\tthe\nBuilder \xD0\x98 of long names");
+    CHECK(strcmp(m.name, "BobtheBuilder  ") == 0, "pasted name '%s'", m.name); /* cut at the name's length */
+    menu_char(&m, 13, &act);
+    CHECK(act == ACTION_NAME_CHANGED && strcmp(m.name, "BobtheBuilder") == 0, "enter in the name box gave %d and '%s'", act, m.name);
+
+    char before[LOBBY_ADDRESS_LEN];
+    strcpy(before, m.address);
+    menu_char(&m, 22, &act);
+    CHECK(act == ACTION_NONE, "ctrl+v with no box gave %d", act);
+    menu_paste(&m, "stray");
+    CHECK(strcmp(m.address, before) == 0 && strcmp(m.name, "BobtheBuilder") == 0, "a paste with no box changed one");
+
+    /* In a room there is no address box, so its keys do nothing. */
+    m.focus = FOCUS_ADDRESS;
+    m.room = ROOM_JOINED;
+    menu_char(&m, 13, &act);
+    CHECK(act == ACTION_NONE, "enter joined by address from inside a room: %d", act);
+}
+
+static void test_lobby_id_copy(void) {
+    Menu m;
+    Lobby l;
+    MenuAction act;
+    OverlayScene s;
+    lobby_clear(&l);
+    menu_init(&m, "Host");
+    m.open = true;
+    m.room = ROOM_HOSTING;
+    m.steam = m.steam_open = true;
+    menu_click(&m, &l, 500, 530, &act);
+    menu_click(&m, &l, 500, 186, &act);
+    CHECK(act == ACTION_NONE && !m.lobby_copied, "copied a lobby id that isn't there yet: %d", act);
+    strcpy(m.lobby_id, "109775241234567890");
+    m.friend_count = 1;
+    strcpy(m.friends[0], "Alice");
+    memset(&s, 0, sizeof s);
+    menu_draw(&m, &l, 0, &s);
+    CHECK(shows(&s, "LOBBY ID 109775241234567890 - COPY"), "the lobby id doesn't offer a copy");
+    menu_click(&m, &l, 500, 186, &act);
+    CHECK(act == ACTION_COPY_LOBBY && m.lobby_copied && m.invite_open, "lobby id row gave %d", act);
+    memset(&s, 0, sizeof s);
+    menu_draw(&m, &l, 0, &s);
+    CHECK(shows(&s, "LOBBY ID 109775241234567890 - COPIED"), "the copy isn't confirmed");
+    CHECK(s.rect_count <= OVERLAY_MAX_RECTS && s.text_count <= OVERLAY_MAX_TEXTS, "draw counts %d %d", s.rect_count, s.text_count);
+    menu_click(&m, &l, 500, 226, &act);
+    CHECK(act == ACTION_INVITE && m.invite_index == 0, "the first friend under the lobby id gave %d", act);
+    menu_escape(&m, &act);
+    menu_click(&m, &l, 500, 530, &act);
+    CHECK(m.invite_open && !m.lobby_copied, "the page came back still saying copied");
+}
+
+/* A room that can't be joined says why, instead of being hidden or timing out on a click. */
+static void test_rooms_that_cannot_be_joined(void) {
+    Menu m;
+    Lobby l;
+    MenuAction act;
+    OverlayScene s;
+    lobby_clear(&l);
+    menu_init(&m, "x");
+    m.open = true;
+    Announce other = announce(9, "Dan");
+    other.version = SYNC_VERSION + 1;
+    CHECK(!lobby_note(&l, &other, 12, 1000) && lobby_count(&l) == 0, "a room on another version counts as a room");
+    CHECK(lobby_other_version(&l) && strcmp(lobby_other_version(&l), "Dan") == 0, "the other version's room isn't remembered");
+    memset(&s, 0, sizeof s);
+    menu_draw(&m, &l, 1000, &s);
+    CHECK(shows(&s, "Dan - OTHER VERSION") && has_text(&s, "same release") && !shows(&s, "Looking for rooms..."), "another version isn't explained");
+    menu_click(&m, &l, 500, 340, &act);
+    CHECK(act == ACTION_NONE && strstr(m.status, "same release"), "its row gave %d and said '%s'", act, m.status);
+
+    Announce full = announce(1, "Cat"), open = announce(2, "Alice");
+    full.players = SYNC_MAX_PLAYERS;
+    lobby_note(&l, &full, 10, 1000);
+    lobby_note(&l, &open, 11, 1000);
+    m.status[0] = 0;
+    memset(&s, 0, sizeof s);
+    menu_draw(&m, &l, 1000, &s);
+    CHECK(shows(&s, "Cat - 8/8 - FULL") && shows(&s, "Alice - 2/8 - JOIN") && shows(&s, "Dan - OTHER VERSION"), "rows not labelled");
+    CHECK(!has_text(&s, "same release"), "the explanation covers a room row");
+    menu_click(&m, &l, 500, 340, &act);
+    CHECK(act == ACTION_NONE && strcmp(m.status, "That room is full") == 0, "a full room gave %d and said '%s'", act, m.status);
+    menu_click(&m, &l, 500, 390, &act);
+    CHECK(act == ACTION_JOIN_ROOM && m.join_index == 1, "the open room beside it gave %d/%d", act, m.join_index);
+    menu_click(&m, &l, 500, 440, &act);
+    CHECK(act == ACTION_NONE && strstr(m.status, "same release"), "the other version's row moved: %d '%s'", act, m.status);
+
+    /* Steam rooms don't report a count, so they are never full. */
+    lobby_note_steam(&l, 0x0186000000000001ULL, "Friend", 1000);
+    Announce more = announce(3, "Eve");
+    lobby_note(&l, &more, 13, 1000);
+    CHECK(lobby_count(&l) == LOBBY_MAX_ROOMS, "list holds %d", lobby_count(&l));
+    memset(&s, 0, sizeof s);
+    menu_draw(&m, &l, 1000, &s);
+    CHECK(shows(&s, "Friend - STEAM - JOIN") && !has_text(&s, "OTHER VERSION"), "a full list has no row for the other version");
+    CHECK(s.rect_count <= OVERLAY_MAX_RECTS && s.text_count <= OVERLAY_MAX_TEXTS, "draw counts %d %d", s.rect_count, s.text_count);
+
+    lobby_expire(&l, 1000 + LOBBY_ROOM_TIMEOUT_MS);
+    CHECK(!lobby_other_version(&l), "the other version's room never expired");
+    other.magic = 7;
+    lobby_note(&l, &other, 12, 9000);
+    CHECK(!lobby_other_version(&l), "a stray packet read as a room on another version");
+}
+
+static void join(Menu *m, const char *name, int side) {
+    strcpy(m->other_names[m->other_count], name);
+    m->other_sides[m->other_count++] = side;
+    m->player_count = 1 + m->other_count;
+}
+
+/* The room shows what everyone picked, and says when the lineup can't work. */
+static void test_room_lineup(void) {
+    Menu m;
+    Lobby l;
+    OverlayScene s;
+    lobby_clear(&l);
+    menu_init(&m, "Zed");
+    m.open = true;
+    m.room = ROOM_HOSTING;
+    m.player_count = 1;
+#define DRAW() do { memset(&s, 0, sizeof s); menu_draw(&m, &l, 0, &s); } while (0)
+    DRAW();
+    CHECK(shows(&s, "1: Zed") && shows(&s, "Close this and pick New Game or Continue.") && shows(&s, "Everyone follows the host in."), "a room with no sides lost its hints");
+
+    m.mode = MODE_VERSUS;
+    m.side = SIDE_NIGHTMARE;
+    DRAW();
+    CHECK(shows(&s, "Nobody has picked SURVIVOR.") && text_at(&s, 462)->color == 0xFFB060, "a night with no survivor isn't warned about");
+    CHECK(shows(&s, "Close this and pick New Game or Continue.") && !shows(&s, "Everyone follows the host in."), "the lineup didn't take the second hint's place");
+    join(&m, "Alice", SIDE_BONNIE);
+    DRAW();
+    CHECK(shows(&s, "Nobody has picked SURVIVOR."), "two animatronics and no survivor isn't warned about");
+    join(&m, "Bob", SIDE_SURVIVOR);
+    DRAW();
+    CHECK(shows(&s, "3: Zed, Alice, Bob") && shows(&s, "Alice: BONNIE, Bob: SURVIVOR") && text_at(&s, 462)->color != 0xFFB060, "lineup reads '%s'", text_at(&s, 462)->text);
+
+    join(&m, "Christopher", SIDE_SURVIVOR);
+    join(&m, "Bartholomew", SIDE_FOXY);
+    DRAW();
+    CHECK(shows(&s, "SURVIVOR x2, BONNIE, FOXY, NIGHTMARE"), "a long lineup reads '%s'", text_at(&s, 462)->text);
+    join(&m, "Evangeline", SIDE_CHICA);
+    join(&m, "Frederick", SIDE_FREDBEAR);
+    join(&m, "Gwendolyn", SIDE_BONNIE);
+    DRAW();
+    CHECK(shows(&s, "SURVIVOR x2, ANIMATRONICS x6"), "a full room on every side reads '%s'", text_at(&s, 462)->text);
+    CHECK(shows(&s, "8: Zed, Alice, Bob, Christopher, +4 MORE"), "a full room's names read '%s'", text_at(&s, 180)->text);
+    for (int i = 0; i < s.text_count; i++)
+        if (s.texts[i].y == 180 || s.texts[i].y == 462) CHECK(strlen(s.texts[i].text) <= MENU_LINE_MAX, "'%s' is wider than the panel", s.texts[i].text);
+    CHECK(s.rect_count <= OVERLAY_MAX_RECTS && s.text_count <= OVERLAY_MAX_TEXTS, "draw counts %d %d", s.rect_count, s.text_count);
+
+    /* Names at their longest still fit, whatever the count. */
+    for (int n = 0; n <= SYNC_MAX_PEERS; n++) {
+        strcpy(m.name, "ABCDEFGHIJKLMNO");
+        m.other_count = 0;
+        for (int i = 0; i < n; i++) join(&m, "PQRSTUVWXYZABCD", i % SIDE_COUNT);
+        m.player_count = 1 + n;
+        DRAW();
+        CHECK(text_at(&s, 180) && strlen(text_at(&s, 180)->text) <= MENU_LINE_MAX, "%d long names read '%s'", n, text_at(&s, 180) ? text_at(&s, 180)->text : "");
+        CHECK(!text_at(&s, 462) || strlen(text_at(&s, 462)->text) <= MENU_LINE_MAX, "%d long names line up as '%s'", n, text_at(&s, 462)->text);
+    }
+    strcpy(m.name, "Zed");
+
+    m.room = ROOM_JOINED;
+    strcpy(m.room_name, "Alice");
+    m.mode = MODE_COOP;
+    m.side = SIDE_EYES;
+    m.other_count = 0;
+    join(&m, "Alice", SIDE_EYES);
+    DRAW();
+    CHECK(shows(&s, "Nobody is EARS, so nobody hears breathing.") && shows(&s, "Waiting for the host to start."), "two EYES isn't warned about");
+    m.side = SIDE_EARS;
+    m.other_sides[0] = SIDE_EARS;
+    DRAW();
+    CHECK(shows(&s, "Nobody is EYES, so nobody has a light."), "two EARS isn't warned about");
+    m.other_sides[0] = SIDE_NIGHTMARE; /* still on its Versus side for a moment after the host changed mode */
+    DRAW();
+    CHECK(shows(&s, "Nobody is EYES, so nobody has a light."), "a side from another mode counted as one of this mode's");
+    m.other_sides[0] = SIDE_EYES;
+    DRAW();
+    CHECK(shows(&s, "Alice: EYES"), "a working pair reads '%s'", text_at(&s, 462)->text);
+#undef DRAW
+}
+
 int main(void) {
     test_jumpscares_switch();
+    test_paste_and_enter();
+    test_lobby_id_copy();
+    test_rooms_that_cannot_be_joined();
+    test_room_lineup();
     test_invite_page();
     test_steam_note_shows();
     test_sweep_starts_near_and_covers_the_network();

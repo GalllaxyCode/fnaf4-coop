@@ -36,6 +36,7 @@
 #define STEAM_ROOMS_MS 1000
 #define MAX_ADAPTERS 8
 #define PROBES_PER_TICK 16 /* about 320 a second, so a /20 takes 13 s and a /24 under one */
+#define HOST_QUIET_MS 2000 /* the host sends 20 times a second, so this long with nothing is a stall */
 
 #define NAME_COUNT (sizeof names / sizeof names[0])
 static const char *const names[] = {
@@ -73,6 +74,8 @@ static HHOOK message_hook_handle;
 static bool in_background, test_background;
 static char cfg_ini[MAX_PATH], cfg_role[16], cfg_host[128];
 static int cfg_port, cfg_test_mode, cfg_test_skip_title, cfg_test_kill;
+static int cfg_mode, cfg_side; /* what this player last hosted with */
+static bool cfg_last_standing;
 static uint32_t last_tick;
 
 static void logline(const char *fmt, ...) {
@@ -198,6 +201,43 @@ static void plain_name(const char *from, char *to, int capacity) {
     to[n] = 0;
 }
 
+/* The lobby id is 18 digits, so it travels by clipboard: the host copies, the friend pastes. */
+static bool clipboard_set(const char *text) {
+    size_t size = strlen(text) + 1;
+    HGLOBAL block = GlobalAlloc(GMEM_MOVEABLE, size);
+    char *to = block ? (char *)GlobalLock(block) : NULL;
+    if (!to) {
+        if (block) GlobalFree(block);
+        return false;
+    }
+    memcpy(to, text, size);
+    GlobalUnlock(block);
+    /* The clipboard needs an owner window, or the data is refused. */
+    if (!overlay_game_window() || !OpenClipboard(overlay_game_window())) {
+        GlobalFree(block);
+        return false;
+    }
+    EmptyClipboard();
+    bool set = SetClipboardData(CF_TEXT, block) != NULL;
+    if (!set) GlobalFree(block); /* the clipboard owns it otherwise */
+    CloseClipboard();
+    return set;
+}
+
+static bool clipboard_get(char *out, size_t capacity) {
+    out[0] = 0;
+    if (!OpenClipboard(overlay_game_window())) return false;
+    HANDLE block = GetClipboardData(CF_TEXT);
+    const char *from = block ? (const char *)GlobalLock(block) : NULL;
+    if (from) {
+        strncpy(out, from, capacity - 1);
+        out[capacity - 1] = 0;
+        GlobalUnlock(block);
+    }
+    CloseClipboard();
+    return out[0] != 0;
+}
+
 static bool was_invited(uint64_t id) {
     for (int i = 0; i < 16; i++)
         if (invited_ids[i] == id) return true;
@@ -227,6 +267,10 @@ static void room_host(void) {
     rules_init(true);
     find_adapters();
     in_room = true;
+    /* A room opens the way this player last hosted, whatever room they were a guest in since. */
+    menu.mode = cfg_mode;
+    menu.last_standing = cfg_last_standing;
+    menu.side = cfg_side < menu_side_count(cfg_mode) ? cfg_side : 0;
     menu.room = ROOM_HOSTING;
     menu.status[0] = 0;
     menu.player_count = 1;
@@ -323,7 +367,7 @@ static void room_leave(const char *status) {
     in_room = false;
     menu.room = ROOM_NONE;
     menu.player_count = 0;
-    menu.players[0] = 0;
+    menu.other_count = 0;
     rules_setup(MODE_DEFAULT, 0);
     rules_init(false);
     menu_set_status(&menu, status);
@@ -355,6 +399,20 @@ static void run_action(MenuAction action) {
             menu_set_status(&menu, "Invite sent. They accept it in Steam");
         } else {
             menu_set_status(&menu, "Steam didn't send that invite");
+        }
+        break;
+    case ACTION_PASTE: {
+        char text[128];
+        if (clipboard_get(text, sizeof text)) menu_paste(&menu, text);
+        else menu_set_status(&menu, "Nothing to paste");
+        break;
+    }
+    case ACTION_COPY_LOBBY:
+        if (clipboard_set(menu.lobby_id)) {
+            menu_set_status(&menu, "Copied. Friends paste it to join");
+        } else {
+            menu.lobby_copied = false;
+            menu_set_status(&menu, "Could not copy the lobby id");
         }
         break;
     case ACTION_GITHUB: logline("opening the repo: %d", (int)(INT_PTR)ShellExecuteA(NULL, "open", REPO_URL, NULL, NULL, SW_SHOWNORMAL)); break;
@@ -419,7 +477,7 @@ static void read_rooms(SOCKET from_socket, uint32_t now) {
             static uint32_t logged;
             if (logged != a.session) logline("room of %.15s at %s is on another version of the mod", a.name, inet_ntoa(from.sin_addr));
             logged = a.session;
-            continue;
+            /* lobby_note keeps its name for the panel and lists nothing. */
         }
         bool was_empty = lobby_count(&lobby) == 0;
         if (lobby_note(&lobby, &a, from.sin_addr.s_addr, now) && was_empty) logline("found room %s", a.name);
@@ -649,9 +707,11 @@ static void script_run(uint32_t elapsed, bool on_title) {
                 mouse_event(MOUSEEVENTF_LEFTUP | MOUSEEVENTF_ABSOLUTE, ax, ay, 0, 0);
             }
         }
-        else if (strcmp(s->command, "side") == 0) menu.side = s->value;
-        else if (strcmp(s->command, "mode") == 0) menu.mode = s->value;
-        else if (strcmp(s->command, "ls") == 0) menu.last_standing = s->value != 0;
+        /* These three also count as what was last hosted, so a room hosted later in the script keeps
+         * them, and nothing a script sets is written to the ini. */
+        else if (strcmp(s->command, "side") == 0) menu.side = cfg_side = s->value;
+        else if (strcmp(s->command, "mode") == 0) menu.mode = cfg_mode = s->value;
+        else if (strcmp(s->command, "ls") == 0) menu.last_standing = cfg_last_standing = s->value != 0;
         else if (strcmp(s->command, "zone") == 0) rules_command(s->value);
         else if (strcmp(s->command, "dump") == 0) {
             int bx = 0, by = 0, cx = 0, cy = 0;
@@ -822,10 +882,10 @@ static void update_room_panel(const Output *o, uint32_t now) {
         }
     }
     menu.player_count = 1 + o->player_count;
-    snprintf(menu.players, sizeof menu.players, "%s", menu.name);
-    for (int i = 0; i < o->player_count; i++) {
-        size_t used = strlen(menu.players);
-        snprintf(menu.players + used, sizeof menu.players - used, ", %s", o->players[i].name);
+    menu.other_count = 0;
+    for (int i = 0; i < o->player_count && menu.other_count < SYNC_MAX_PEERS; i++) {
+        snprintf(menu.other_names[menu.other_count], SYNC_NAME_LEN, "%s", o->players[i].name);
+        menu.other_sides[menu.other_count++] = o->players[i].side;
     }
 }
 
@@ -842,6 +902,34 @@ static void save_name(void) {
     if (strcmp(menu.name, saved) == 0) return;
     strcpy(saved, menu.name);
     WritePrivateProfileStringA("coop", "name", menu.name, cfg_ini);
+}
+
+/* The host's choices are saved as they change, like the name. A guest's mode belongs to its host. */
+static void save_room_settings(void) {
+    char value[8];
+    if (!in_room || !sync_state.is_host) return;
+    if (menu.mode != cfg_mode) {
+        cfg_mode = menu.mode;
+        snprintf(value, sizeof value, "%d", cfg_mode);
+        WritePrivateProfileStringA("coop", "mode", value, cfg_ini);
+    }
+    if (menu.last_standing != cfg_last_standing) {
+        cfg_last_standing = menu.last_standing;
+        WritePrivateProfileStringA("coop", "last_standing", cfg_last_standing ? "1" : "0", cfg_ini);
+    }
+    if (menu.side != cfg_side) {
+        cfg_side = menu.side;
+        snprintf(value, sizeof value, "%d", cfg_side);
+        WritePrivateProfileStringA("coop", "side", value, cfg_ini);
+    }
+}
+
+/* A host that is loading, or reloading the night after its own death, sends nothing for seconds, and
+ * the night stands still on every guest. Saying so beats a game that looks frozen. */
+static void draw_host_wait(const Local *l, uint32_t now, OverlayScene *scene) {
+    if (!in_room || sync_state.is_host || menu.room != ROOM_JOINED || l->frame == FRAME_TITLE || l->scaring) return;
+    if (!sync_state.have_host || now - sync_state.host_ms < HOST_QUIET_MS) return;
+    rules_waiting(scene);
 }
 
 static void log_room_changes(const Local *l, const Output *o) {
@@ -944,9 +1032,10 @@ static void coop_tick(uint32_t now) {
             menu.mode = o.mode;
             menu.last_standing = o.last_standing;
             if (menu.side >= (menu_side_count(menu.mode) > 0 ? menu_side_count(menu.mode) : 1)) menu.side = 0;
-            /* The host starts as EYES, so a client starts as EARS and someone can always hear. */
+            /* A client starts on the side the host isn't on, so someone can always see and someone hear.
+             * The host starts as EYES unless it hosted as EARS last time. */
             static int seen_mode;
-            if (menu.mode == MODE_COOP && seen_mode != MODE_COOP) menu.side = SIDE_EARS;
+            if (menu.mode == MODE_COOP && seen_mode != MODE_COOP) menu.side = sync_state.host.side == SIDE_EARS ? SIDE_EYES : SIDE_EARS;
             seen_mode = menu.mode;
         }
         rules_apply(&o, &l, now);
@@ -974,10 +1063,12 @@ static void coop_tick(uint32_t now) {
     }
 
     save_name();
+    save_room_settings();
     update_background();
     if (l.frame == FRAME_TITLE && !in_background) poll_mouse();
     memset(&scene, 0, sizeof scene);
     if (in_room) rules_scene(&o, &l, now, &scene);
+    draw_host_wait(&l, now, &scene);
     if (l.frame == FRAME_TITLE) menu_draw(&menu, &lobby, now, &scene);
     overlay_show(&scene);
     key_mute(game_input_blocked() || (in_room && rules_map_open()));
@@ -1107,6 +1198,33 @@ static void poll_mouse(void) {
     was_down = down;
 }
 
+/* What a bug report needs first: which system this is, under which Wine if any, and which edition. */
+static void log_system(void) {
+    char exe[MAX_PATH] = "";
+    const char *file, *wine = NULL, *host_system = "", *host_release = "";
+    RTL_OSVERSIONINFOW v;
+    HMODULE ntdll = GetModuleHandleA("ntdll.dll");
+    LONG(WINAPI *get_version)(RTL_OSVERSIONINFOW *) = NULL;
+    const char *(__cdecl *wine_version)(void) = NULL;
+    void(__cdecl *wine_host)(const char **, const char **) = NULL;
+    if (ntdll) {
+        get_version = (LONG(WINAPI *)(RTL_OSVERSIONINFOW *))(void *)GetProcAddress(ntdll, "RtlGetVersion");
+        wine_version = (const char *(__cdecl *)(void))(void *)GetProcAddress(ntdll, "wine_get_version");
+        wine_host = (void(__cdecl *)(const char **, const char **))(void *)GetProcAddress(ntdll, "wine_get_host_version");
+    }
+    memset(&v, 0, sizeof v);
+    v.dwOSVersionInfoSize = sizeof v;
+    if (get_version) get_version(&v);
+    if (wine_version) wine = wine_version();
+    if (wine_host) wine_host(&host_system, &host_release);
+    GetModuleFileNameA(NULL, exe, sizeof exe);
+    file = strrchr(exe, '\\');
+    file = file ? file + 1 : exe;
+    if (wine) logline("system: Wine %s on %s %s, as Windows %lu.%lu build %lu", wine, host_system ? host_system : "", host_release ? host_release : "", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
+    else logline("system: Windows %lu.%lu build %lu", v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
+    logline("game: %s", file);
+}
+
 static BOOL CALLBACK log_child(HWND h, LPARAM depth) {
     wchar_t cls[48];
     char text[48];
@@ -1133,6 +1251,7 @@ __attribute__((used)) DWORD coop_timeGetTime(void) {
     if (!started) {
         started = true;
         logline("first tick on the game thread");
+        log_system();
         input_install();
         logline("input hook %s", input_hooked() ? "on" : "off");
         WSADATA wsa;
@@ -1166,9 +1285,10 @@ __attribute__((used)) DWORD coop_timeGetTime(void) {
 }
 
 static void load_config(void) {
-    char logp[MAX_PATH], name[SYNC_NAME_LEN], bot[512], last_room[32];
+    char logp[MAX_PATH], previous[MAX_PATH], name[SYNC_NAME_LEN], bot[512], last_room[32];
     path_beside_self(cfg_ini, sizeof cfg_ini, "fnaf4coop.ini");
     path_beside_self(logp, sizeof logp, "fnaf4coop.log");
+    path_beside_self(previous, sizeof previous, "fnaf4coop.prev.log");
     GetPrivateProfileStringA("coop", "role", "off", cfg_role, sizeof cfg_role, cfg_ini);
     GetPrivateProfileStringA("coop", "host", "", cfg_host, sizeof cfg_host, cfg_ini);
     GetPrivateProfileStringA("coop", "name", "Player", name, sizeof name, cfg_ini);
@@ -1185,12 +1305,20 @@ static void load_config(void) {
         steam_options.mock_join = GetPrivateProfileIntA("test", "steam_mock_join", 0, cfg_ini) != 0;
     }
     GetPrivateProfileStringA("test", "script", "", bot, sizeof bot, cfg_ini);
+    /* The last session's log lives through one more launch, so restarting the game after a problem
+     * doesn't destroy the report. */
+    MoveFileExA(logp, previous, MOVEFILE_REPLACE_EXISTING);
     logf_ = fopen(logp, "w");
     logline("fnaf4coop %s role=%s name=%s", MOD_VERSION, cfg_role, name);
     if (!exe_is_supported()) { logline("this exe is not the supported Steam build, co-op is off"); return; }
     menu_init(&menu, name);
     menu.jumpscare_volume = scarevol_clamp((int)GetPrivateProfileIntA("coop", "jumpscare_volume", SCAREVOL_MAX, cfg_ini));
     menu.jumpscares_off = GetPrivateProfileIntA("coop", "jumpscares", 1, cfg_ini) == 0;
+    cfg_mode = (int)GetPrivateProfileIntA("coop", "mode", MODE_DEFAULT, cfg_ini);
+    if (cfg_mode < 0 || cfg_mode >= MODE_COUNT) cfg_mode = MODE_DEFAULT;
+    cfg_last_standing = GetPrivateProfileIntA("coop", "last_standing", 0, cfg_ini) != 0;
+    cfg_side = (int)GetPrivateProfileIntA("coop", "side", 0, cfg_ini);
+    if (cfg_side < 0 || cfg_side >= SIDE_COUNT) cfg_side = 0;
     sound_init(exe_base, menu.jumpscare_volume, logline);
     lobby_clear(&lobby);
     if (cfg_test_mode) script_parse(bot);

@@ -981,12 +981,24 @@ static void draw_banner(const Output *o, OverlayScene *scene) {
     }
 }
 
+/* A client's banner while the host sends nothing: it is loading, or reloading the night after its own
+ * death, and the night stands still until it is back. It sits under the rescue banner and the map's title. */
+void rules_waiting(OverlayScene *scene) {
+    hud_rect(scene, 332, 64, 692, 106, 0x101014, 220, 8);
+    hud_text(scene, 512, 76, ALIGN_CENTER, 0xFFFFFF, "WAITING FOR THE HOST...");
+}
+
 static void draw_map(const Output *o, uint32_t now, OverlayScene *scene) {
     char line[OVERLAY_TEXT_LEN];
-    int here = current_zone(side);
+    int here = current_zone(side), hour = cnt_get(L"hour", 0);
     hud_rect(scene, 0, 0, 1024, 768, 0x0A0608, 245, 0);
     snprintf(line, sizeof line, "YOU ARE %s", menu_side_name(MODE_VERSUS, side));
     hud_text(scene, 512, 36, ALIGN_CENTER, 0xFFFFFF, line);
+    /* The map covers the night's own clock, so it shows the hour where the game does, top right. */
+    if (hour >= 1 && hour <= 12) {
+        snprintf(line, sizeof line, "%d AM", hour);
+        hud_text(scene, 930, 36, ALIGN_CENTER, 0xB89A9A, line);
+    }
     for (int z = 0; z < 10; z++) {
         bool usable = false;
         for (int r = 0; r < 3; r++) usable = usable || (here >= 0 && routes[side][here][r] == z);

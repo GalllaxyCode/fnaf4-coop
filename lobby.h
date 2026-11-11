@@ -43,6 +43,11 @@ typedef struct {
 
 typedef struct {
     Room rooms[LOBBY_MAX_ROOMS];
+    /* The last room heard on another version of the mod. It is shown so the player knows why it can't
+     * be joined, and never counts as a room. */
+    bool other;
+    uint32_t other_seen_ms;
+    char other_name[SYNC_NAME_LEN];
 } Lobby;
 
 void lobby_clear(Lobby *l);
@@ -51,6 +56,8 @@ bool lobby_note_steam(Lobby *l, uint64_t steam_lobby, const char *name, uint32_t
 void lobby_expire(Lobby *l, uint32_t now_ms);
 int lobby_count(const Lobby *l);
 const Room *lobby_room(const Lobby *l, int index);
+/* The host's name of a room on another version of the mod, or NULL when none is around. */
+const char *lobby_other_version(const Lobby *l);
 /* The step-th address to try on a network, going outward from this machine, or 0 past the end.
  * Addresses and mask are in host byte order. */
 uint32_t lobby_sweep_address(uint32_t address, uint32_t mask, int step);

@@ -294,6 +294,14 @@ static void step_client(Sync *s, uint32_t now_ms, const Local *l, Output *out, P
     bool fresh = s->have_host && now_ms - s->host_ms < SYNC_PEER_TIMEOUT_MS;
     out->my_state = s->my_state; /* holds through a load, while no packets arrive */
     out->host_lost = s->host_closed || (s->have_host && now_ms - s->host_ms >= SYNC_HOST_LOST_MS);
+    /* The room's settings hold through a pause in the host's packets too. A host loading a night is
+     * quiet for longer than `fresh` allows, and a mode that fell back to the default for those seconds
+     * cleared the client's side and switched its mode's rules off in the middle of a night. */
+    if (s->have_host) {
+        out->mode = h->mode;
+        out->last_standing = h->last_standing;
+        out->battery = h->battery;
+    }
 
     if (!l->in_level && !l->scaring) {
         s->my_epoch = 0;
@@ -326,9 +334,6 @@ static void step_client(Sync *s, uint32_t now_ms, const Local *l, Output *out, P
             }
         }
         out->others = h->input;
-        out->mode = h->mode;
-        out->last_standing = h->last_standing;
-        out->battery = h->battery;
         out->rescue = h->rescue;
         out->rescue_station = h->rescue_station;
         out->rescue_left_ms = h->rescue_left_ms;

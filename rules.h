@@ -17,6 +17,7 @@ void rules_read(Local *l);
 void rules_apply(const Output *o, const Local *l, uint32_t now);
 void rules_force_kill(int kind);
 void rules_scene(const Output *o, const Local *l, uint32_t now, OverlayScene *scene);
+void rules_waiting(OverlayScene *scene); /* a client's banner while the host sends nothing */
 bool rules_host_off_is_active(void);
 const char *rules_debug(void);
 

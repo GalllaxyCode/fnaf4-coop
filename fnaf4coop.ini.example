@@ -9,3 +9,8 @@ port=47114
 jumpscare_volume=100
 ; 0 shows only the game over screen when you die at night.
 jumpscares=1
+; What you last hosted with, saved by the panel. mode: 0 Default, 1 Extended, 2 True cooperative,
+; 3 Versus. side: 0 or 1 for EYES or EARS, 0 to 5 for Survivor, Bonnie, Chica, Foxy, Fredbear, Nightmare.
+mode=0
+last_standing=0
+side=0

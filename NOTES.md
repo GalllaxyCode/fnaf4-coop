@@ -2,7 +2,7 @@
 
 Phase reached: 6 (shared nights played by the owner and a friend on two Macs, and on Windows per the
 owner), no claim issue (owner declined), QA level `none`.
-Last updated 2026-11-04.
+Last updated 2026-11-11.
 
 ## Identity
 
@@ -336,8 +336,72 @@ Last updated 2026-11-04.
 - Owner report, 2026-11-04: Steam play checked with friends. Which version, OS and join path (room list,
   invite, Join Game) is unknown, and no logs were shared. No two-account run was made from here.
 
+- 0.5.6 (2026-11-11, written and tested in a Linux workspace, not on the owner's Mac, and not run in the game).
+  No packet changed and SYNC_VERSION stays 7, so it should still play with 0.5.5; that pairing was not run.
+  Panel: PASTE beside the address box and Ctrl+V (WM_CHAR 22) fill the box that has the keyboard from CF_TEXT,
+  keeping only what could be typed; the button replaces the address once there is something to paste, Ctrl+V
+  adds to it. Enter in the address box is JOIN. The invite page's lobby id is a row that copies it. The room
+  lists what the others picked under the side picker, falls back to counts per side when the names don't fit
+  50 characters, and warns in the status colour when nobody is Survivor, EYES or EARS. The player list is cut
+  to 50 characters with `+N MORE`. A network room at 8/8 shows FULL and a click says so. A room announcing
+  another SYNC_VERSION shows as `NAME - OTHER VERSION` and is never counted as a room, so the address sweep goes
+  on as before. Page titles moved from y 146 to 150. The host's mode, Last one standing and side are saved as
+  `mode`, `last_standing` and `side` in the ini when they change and applied when a room is hosted. A test
+  script's `mode`, `ls` and `side` set the saved values too, so they survive a room hosted later in the script
+  and are not written to the ini. A client entering True cooperative now takes the side the host isn't on,
+  where it always took EARS.
+  Night: a client draws `WAITING FOR THE HOST...` once no host packet has arrived for 2 s, in any frame but the
+  title and not over a scare. The Versus map shows the hour top right, from `hour` (12, then 1 to 6).
+  Log: the last `fnaf4coop.log` is renamed `fnaf4coop.prev.log` at start; the first tick logs `system:` (from
+  RtlGetVersion, and `wine_get_version` and `wine_get_host_version` when ntdll exports them) and `game:` (the exe).
+  `package.sh` builds the release zip after checking steam_api.dll against the pinned SHA-256.
+- A client's Output fell back to mode 0, Last one standing off and battery 0 once the host had been quiet for
+  SYNC_PEER_TIMEOUT_MS (5 s): step_client only filled them from a fresh packet. mod.c copies that mode into the
+  menu and clears a side the mode doesn't have, so read from the code, a client's Versus side went back to
+  Survivor, a True cooperative client came back as EARS, and the default mode's rules ran meanwhile. A host
+  loading a night is quiet that long here (the 10 s load above), which a client sees when the host reloads
+  after its own death or loads more than 5 s slower. Reproduced in the fake world only: the new test failed 80
+  of 5422 checks against the 0.5.5 sync.c (40 runs, mode and battery each) and passes now that the three values
+  hold while there is a host. Not seen in a real log; a client's log would show `mode DEFAULT, last one standing
+  off` during such a pause.
+- 0.5.6 checks. Unit tests under clang 18 with ASan and UBSan: sync 5422, menu 12706, bank 53, jumpscare volume
+  29, 0 failures. Breaking each new panel behaviour in turn in a scratch copy made the menu tests fail, 20 of
+  20. The DLL compiles with i686-w64-mingw32-gcc 13 (Ubuntu) with the two extra warnings being more of the
+  strncpy ones menu.c already had; Homebrew's MinGW was not run.
+- 0.5.6 release build (2026-11-11): package.sh run in the Linux workspace on the release commit's tree, so the
+  zip's winmm.dll comes from i686-w64-mingw32-gcc 13 (Ubuntu) and links msvcrt.dll. The 0.5.5 DLL was built by
+  Homebrew's GCC 16.2.0 and links the UCRT (api-ms-win-crt-*). Read from both files: the export names and
+  ordinals are identical, the image base is the same, and the other imports differ only by the clipboard,
+  GlobalAlloc and MoveFileExA calls 0.5.6 adds. The new DLL was loaded as winmm beside a stand-in exe under Wine
+  9.0 with `WINEDLLOVERRIDES=winmm=n,b`: all 185 names resolve, timeGetTime and three other calls reach the real
+  winmm, and an exe that isn't the game logs that co-op is off. With the game's PE timestamp on the stand-in the
+  first tick logged what the 0.5.5 DLL logs there plus the `system:` and `game:` lines, steam_api.dll loaded and
+  reported Steam not started, and a second launch kept the first log as `fnaf4coop.prev.log`. The stand-in has
+  no Fusion runtime, so nothing past game_begin ran.
+- The new Windows-only code ran outside the game: mod.c compiled whole into a 32-bit test exe carrying the
+  game's PE timestamp, under Wine 9.0 on Linux with Xvfb. 33 checks, 0 failures: the previous log kept, the
+  `system:` line (`Wine 9.0 on Linux ..., as Windows 10.0 build 19043`), the three ini settings read, applied on
+  hosting, saved on change and left alone as a guest, a clipboard round trip through the copy and paste
+  actions, a room on another version noted through the real UDP socket and expired, and the banner's
+  conditions. Breaking these one at a time failed the run for 7 of 9; the two it can't see are the call to
+  log_system on the first tick, and the clipboard's owner window, which Wine doesn't insist on. This is not
+  GPTK and not Windows. The test exe and the drawing harness below were scratch tools and are not in the repo.
+- Panel and overlay drawn to images without the game: menu.c, overlay.c and rules.c compiled natively against
+  a stand-in windows.h and a pretend night: the panel at 1470x956, 1920x1080, 1280x800 and 1024x768, the banner
+  and the map at the first, second and last. The new rows, the lineup, the banner and the map's clock sit clear
+  of everything else at the three wide sizes. The same drawing of 0.5.5 showed eight players' names running
+  out of both sides of the panel at 1920x1080, and a room title with a 15-character address touching the CO-OP
+  heading.
+- In those drawings at 1024x768 the version runs into the Steam status and the invite page's last line runs
+  out of the panel, in 0.5.5 and 0.5.6 alike, and a full player line in 0.5.6 still reaches just past the
+  panel's edges. Left alone: see Derived.
+
 ## Derived
 
+- Panel text is 6 x round(1.9 x height / 768) window pixels a glyph (overlay.c), so its width in view pixels
+  depends on the window: 8.4 at 1470x956, 9.6 at 1920x1080, 2560x1440 and 1280x800, 12 at 1024x768, 14.4 at
+  1280x1024. The panel was laid out at about 9, so it holds on wide screens and overflows on 4:3 and 5:4 ones.
+  Any fix changes the text's size there, and no 4:3 screen was looked at.
 - FNAF 4 most likely draws through DirectDraw (Fusion's Standard mode), which is why the overlay never opens. From
   the pack's module list and Valve's list above, not checked on Windows.
 - Possible reasons friends couldn't join, none confirmed without logs: no or 64-bit `steam_api.dll` (the panel
@@ -360,6 +424,11 @@ Last updated 2026-11-04.
 
 ## Unknown
 
+- 0.5.6 in the real game, none of it run: the clipboard under GPTK on macOS and on Windows, and which key
+  macOS sends as Ctrl+V; the waiting banner during a real host reload; the map's clock; the side a client
+  takes on entering True cooperative; whether the quiet-host fix changes anything else a client does while
+  the host loads; 0.5.6 playing with 0.5.5; a winmm.dll linked to msvcrt.dll where every release before used
+  the UCRT.
 - Whether the overlay appears in FNAF 4 with a DirectDraw wrapper (dgVoodoo2, cnc-ddraw). Not tried.
 - Real Steam, beyond the owner's report above: whether Windows Steam runs signed in under GPTK beside the game, whether `steam_api.dll`
   loads there, the callback and message offsets (from the playbook, measured on Windows), lobby

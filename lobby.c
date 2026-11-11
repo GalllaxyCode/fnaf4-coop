@@ -5,7 +5,15 @@ void lobby_clear(Lobby *l) { memset(l, 0, sizeof *l); }
 
 bool lobby_note(Lobby *l, const Announce *a, uint32_t address, uint32_t now_ms) {
     Room *slot = NULL;
-    if (a->magic != LOBBY_MAGIC || a->version != SYNC_VERSION) return false;
+    if (a->magic != LOBBY_MAGIC) return false;
+    if (a->version != SYNC_VERSION) {
+        l->other = true;
+        l->other_seen_ms = now_ms;
+        memcpy(l->other_name, a->name, SYNC_NAME_LEN);
+        l->other_name[SYNC_NAME_LEN - 1] = 0;
+        lobby_clean_name(l->other_name, SYNC_NAME_LEN);
+        return false;
+    }
     for (int i = 0; i < LOBBY_MAX_ROOMS; i++)
         if (l->rooms[i].used && l->rooms[i].session == a->session) slot = &l->rooms[i];
     for (int i = 0; i < LOBBY_MAX_ROOMS && !slot; i++)
@@ -44,6 +52,7 @@ bool lobby_note_steam(Lobby *l, uint64_t steam_lobby, const char *name, uint32_t
 void lobby_expire(Lobby *l, uint32_t now_ms) {
     for (int i = 0; i < LOBBY_MAX_ROOMS; i++)
         if (l->rooms[i].used && now_ms - l->rooms[i].seen_ms >= LOBBY_ROOM_TIMEOUT_MS) l->rooms[i].used = false;
+    if (l->other && now_ms - l->other_seen_ms >= LOBBY_ROOM_TIMEOUT_MS) l->other = false;
 }
 
 int lobby_count(const Lobby *l) {
@@ -57,6 +66,8 @@ const Room *lobby_room(const Lobby *l, int index) {
         if (l->rooms[i].used && index-- == 0) return &l->rooms[i];
     return NULL;
 }
+
+const char *lobby_other_version(const Lobby *l) { return l->other ? l->other_name : NULL; }
 
 uint32_t lobby_sweep_address(uint32_t address, uint32_t mask, int step) {
     if (mask == 0 || mask == 0xFFFFFFFFu) mask = 0xFFFFFF00u; /* no usable mask: assume the common size */

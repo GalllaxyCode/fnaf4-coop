@@ -220,6 +220,23 @@ static void test_settings_reach_clients(void) {
         if (strcmp(a[1].o.players[i].name, "p2") == 0) seen = a[1].o.players[i].side == SIDE_FOXY;
     CHECK(seen, "client missed another player's side");
 }
+/* A host that is loading a night sends nothing for seconds. The room's settings must hold on a client
+ * through that: the mode decides its rules and its side, and an empty battery blocks its light. */
+static void test_a_quiet_host_keeps_the_room_settings(void) {
+    reset(LEVEL);
+    settings(MODE_EXTENDED, true);
+    run(200);
+    int battery = a[1].o.battery;
+    CHECK(a[1].o.mode == MODE_EXTENDED && a[1].o.last_standing && battery > 0, "client mode %d battery %d before the pause", a[1].o.mode, battery);
+    Local l = a[1].l;
+    now += SYNC_PEER_TIMEOUT_MS + 100;
+    Output o; Packet p;
+    sync_step(&a[1].s, now, &l, &o, &p);
+    CHECK(o.mode == MODE_EXTENDED && o.last_standing, "a quiet host changed the mode to %d, last one standing %d", o.mode, o.last_standing);
+    CHECK(o.battery == battery, "a quiet host changed the battery from %d to %d", battery, o.battery);
+    CHECK(!o.apply_values && !o.go_to_frame && !o.apply_kill && o.player_count == 0 && o.others == 0, "a quiet host still drove the client");
+    memset(q, 0, sizeof q);
+}
 static void test_last_standing_keeps_the_night_going(void) {
     reset(LEVEL);
     settings(MODE_DEFAULT, true);
@@ -501,6 +518,7 @@ int main(void) {
             test_client_scare_finishes_before_it_is_moved();
             test_events_apply_exactly_once();
             test_lost_host_stops_writes();
+            test_a_quiet_host_keeps_the_room_settings();
             test_settings_reach_clients();
             test_last_standing_keeps_the_night_going();
             test_last_death_spares_animatronics_and_ends_the_night();
